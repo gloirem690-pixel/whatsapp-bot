@@ -64,20 +64,45 @@ const authCollection = mongoClient.db(MONGO_DB).collection('auth')
 await authCollection.createIndex({ session: 1 })
 logger.info({ db: MONGO_DB, session: SESSION_NAME }, 'Connecte a MongoDB')
 
-try { await initMemory(mongoClient, MONGO_DB); logger.info({ db: MONGO_DB }, 'Memoire IA initialisee') }
-catch (err) { logger.error({ err }, 'Echec init memoire IA') }
+// --- Memoire IA ---
+try {
+    await initMemory(mongoClient, MONGO_DB)
+    logger.info({ db: MONGO_DB }, 'Memoire IA initialisee')
+} catch (err) {
+    logger.error({ err }, 'Echec init memoire IA')
+}
 
-try { await initBans(mongoClient, MONGO_DB); logger.info({ db: MONGO_DB }, 'Bans initialises') }
-catch (err) { logger.error({ err }, 'Echec init bans') }
+// --- Bans ---
+try {
+    await initBans(mongoClient, MONGO_DB)
+    logger.info({ db: MONGO_DB }, 'Bans initialises')
+} catch (err) {
+    logger.error({ err }, 'Echec init bans')
+}
 
-try { await initQuiz(mongoClient, MONGO_DB); logger.info({ db: MONGO_DB }, 'Quiz initialise') }
-catch (err) { logger.error({ err }, 'Echec init quiz') }
+// --- Quiz ---
+try {
+    await initQuiz(mongoClient, MONGO_DB)
+    logger.info({ db: MONGO_DB }, 'Quiz initialise')
+} catch (err) {
+    logger.error({ err }, 'Echec init quiz')
+}
 
-try { await initAiMode(mongoClient, MONGO_DB); logger.info({ db: MONGO_DB }, 'AI mode initialise') }
-catch (err) { logger.error({ err }, 'Echec init AI mode') }
+// --- AI mode (mode conversation libre) ---
+try {
+    await initAiMode(mongoClient, MONGO_DB)
+    logger.info({ db: MONGO_DB }, 'AI mode initialise')
+} catch (err) {
+    logger.error({ err }, 'Echec init AI mode')
+}
 
-try { await initHibernation(mongoClient, MONGO_DB); logger.info({ db: MONGO_DB }, 'Hibernation initialisee') }
-catch (err) { logger.error({ err }, 'Echec init hibernation') }
+// --- Hibernation (silence total) ---
+try {
+    await initHibernation(mongoClient, MONGO_DB)
+    logger.info({ db: MONGO_DB }, 'Hibernation initialisee')
+} catch (err) {
+    logger.error({ err }, 'Echec init hibernation')
+}
 
 const commands = await loadCommands(logger)
 
@@ -91,26 +116,49 @@ let pairingRequested = false
 let welcomeSent = false
 
 function clearWatchdog() {
-    if (watchdogTimer) { clearTimeout(watchdogTimer); watchdogTimer = null }
+    if (watchdogTimer) {
+        clearTimeout(watchdogTimer)
+        watchdogTimer = null
+    }
 }
 
 async function restartBot(reason) {
-    if (restarting) return
+    if (restarting) {
+        logger.debug({ reason }, 'Redemarrage deja en cours, ignore')
+        return
+    }
     restarting = true
     logger.warn({ reason }, 'Redemarrage du bot WhatsApp (session MongoDB conservee)')
+
     clearWatchdog()
-    try { sock?.ev.removeAllListeners(); sock?.end(undefined) } catch (err) { logger.error({ err }, 'Erreur fermeture socket') }
+
+    try {
+        sock?.ev.removeAllListeners()
+        sock?.end(undefined)
+    } catch (err) {
+        logger.error({ err }, 'Erreur fermeture ancien socket')
+    }
+
     await new Promise((resolve) => setTimeout(resolve, Number(RESTART_DELAY_MS)))
     restarting = false
-    try { await connectToWhatsApp() }
-    catch (err) {
+
+    try {
+        await connectToWhatsApp()
+    } catch (err) {
         logger.error({ err }, 'Echec reconnexion, nouvelle tentative programmee')
         setTimeout(() => restartBot('retry-after-failed-reconnect'), Number(RETRY_DELAY_MS))
     }
 }
 
+// ---------------------------------------------------------------------------
+// Identite dynamique
+//   - avant enregistrement -> macOS/Safari (pairing rapide et fiable)
+//   - apres enregistrement -> Android Phone (view-once complets)
+// ---------------------------------------------------------------------------
 function getBrowserIdentity(registered) {
-    return registered ? Browsers.androidPhone('Chrome') : Browsers.macOS('Safari')
+    return registered
+        ? Browsers.androidPhone('Chrome')
+        : Browsers.macOS('Safari')
 }
 
 // ---------------------------------------------------------------------------
@@ -137,6 +185,7 @@ async function sendWelcome() {
         }
         await new Promise(r => setTimeout(r, 1000))
     }
+
     if (!ownerJid) {
         logger.warn('Impossible de determiner le JID du bot, bienvenue annulee')
         return
@@ -158,6 +207,7 @@ async function sendWelcome() {
         } else {
             await sock.sendMessage(ownerJid, { text: caption })
         }
+
         welcomeSent = true
         logger.info({ ownerJid }, 'Message de bienvenue envoye')
     } catch (err) {
@@ -177,6 +227,7 @@ async function connectToWhatsApp() {
     })
 
     pairingRequested = false
+
     const browserIdentity = getBrowserIdentity(state.creds.registered)
 
     logger.info(
@@ -189,7 +240,10 @@ async function connectToWhatsApp() {
         logger,
         browser: browserIdentity,
         syncFullHistory: false,
-        auth: { creds: state.creds, keys: state.keys }
+        auth: {
+            creds: state.creds,
+            keys: state.keys
+        }
     })
 
     const alreadyRegistered = sock.authState.creds.registered
@@ -242,13 +296,12 @@ async function connectToWhatsApp() {
     })
 
     // -----------------------------------------------------------------------
-    // 🔒 MESSAGES.upsert : BLOCAGE HIBERNATION À L'ENTRÉE
+    // MESSAGES.upsert : BLOCAGE HIBERNATION A L'ENTREE
     // -----------------------------------------------------------------------
-    // Si hiberné :
-    //   - Seul l'owner (fromMe) qui envoie une commande commençant par
-    //     ".hibernate" est autorisé à passer (pour .hibernate off / status / help)
-    //   - TOUT le reste est silencieusement ignoré (pas de dispatch, pas de
-    //     réponse, pas de défi compté, pas de quiz, pas d'IA)
+    // Si hiberne :
+    //   - Seul l'owner (fromMe) qui envoie une commande commencant par
+    //     ".hibernate" est autorise a passer (pour .hibernate off / status / help)
+    //   - TOUT le reste est silencieusement ignore
     // -----------------------------------------------------------------------
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
         if (type !== 'notify') return
@@ -256,7 +309,7 @@ async function connectToWhatsApp() {
         for (const msg of messages) {
             if (!msg.message) continue
 
-            // 🔒 Check hibernation AVANT tout traitement
+            // Hibernation : check AVANT tout traitement
             try {
                 if (await isHibernated()) {
                     const body =
@@ -267,16 +320,13 @@ async function connectToWhatsApp() {
                     const isFromOwner = msg.key.fromMe === true
                     const isHibernateCmd = trimmed.startsWith('.hibernate')
 
-                    // Autorisé : owner ET commande .hibernate
                     if (!(isFromOwner && isHibernateCmd)) {
                         // Silence total : on skip ce message
                         continue
                     }
-                    // Sinon : le message passe (pour .hibernate off/status/help)
                 }
             } catch (err) {
                 logger.error({ err }, 'Erreur check hibernation dans messages.upsert')
-                // En cas d'erreur de check, on continue (fail-open)
             }
 
             await dispatch({ sock, msg, commands, prefix: '.', logger }).catch((err) =>
@@ -286,13 +336,11 @@ async function connectToWhatsApp() {
     })
 
     // -----------------------------------------------------------------------
-    // 🔒 GROUP-PARTICIPANTS.UPDATE : skip si hibernation active
-    // (sinon l'auto-expulsion des bannis continuerait)
+    // GROUP-PARTICIPANTS.UPDATE : skip si hibernation active
     // -----------------------------------------------------------------------
     sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
         if (action !== 'add') return
 
-        // 🔒 Skip si hibernation
         try {
             if (await isHibernated()) return
         } catch { /* ignore */ }
@@ -314,14 +362,14 @@ async function connectToWhatsApp() {
 }
 
 // ---------------------------------------------------------------------------
-// 🔒 TIMER QUIZ : skip si hibernation active
+// TIMER QUIZ : skip si hibernation active
 // ---------------------------------------------------------------------------
 const QUIZ_CHECK_INTERVAL_MS = 30_000
 
 const quizCheckInterval = setInterval(async () => {
     if (!sock) return
     try {
-        if (await isHibernated()) return  // 🔒 Skip
+        if (await isHibernated()) return
 
         const expired = await checkExpiredQuizzes()
         if (expired.length === 0) return
